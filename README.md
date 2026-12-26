@@ -130,6 +130,18 @@ Additionally, you can pass the `VIDPID=value` parameter to build the firmware wi
 You can use whatever VID/PID for your own personal use. **But remember that you are not authorized to distribute the binary with a VID/PID that you do not own.**
 The VID/PID `1D50:619B` is provided to the project by [OpenMoko](https://wiki.openmoko.org/wiki/USB_Product_IDs). It can only be used for builds distributed under a free and open source license.
 
+### EdDSA (Ed25519) support
+
+EdDSA support (Ed25519 and Ed448, e.g. for `ssh-keygen -t ed25519-sk`) is disabled by default. To enable it, add `-DENABLE_EDDSA=1` to the `cmake` command. This switches the `pico-keys-sdk/mbedtls` submodule to the [`mbedtls-3.6-eddsa`](https://github.com/librekeys/mbedtls/tree/mbedtls-3.6-eddsa) branch, which is fetched at configure time. Configuring again without the option switches it back.
+
+On RP2350 boards the firmware is copied to RAM at boot, and a default `Release` build with EdDSA enabled makes the board panic with `Out of memory` during boot. Build with `-DCMAKE_BUILD_TYPE=MinSizeRel` when enabling EdDSA, so that it optimizes for size instead of speed:
+
+```
+PICO_SDK_PATH=/path/to/pico-sdk cmake .. -DPICO_BOARD=pico2 -DENABLE_EDDSA=1 -DCMAKE_BUILD_TYPE=MinSizeRel
+```
+
+EdDSA is only available for Pico builds; the option has no effect on ESP32.
+
 After running `make`, the binary file `pico_fido2.uf2` will be generated. To load this onto your Pico board:
 
 1. Put the Pico board into loading mode by holding the `BOOTSEL` button while plugging it in.
@@ -138,6 +150,44 @@ After running `make`, the binary file `pico_fido2.uf2` will be generated. To loa
 4. A blinking LED will indicate that the device is ready to work.
 
 To configure your device you can use the [picoforge desktop application ](https://github.com/librekeys/picoforge).
+
+## Build for ESP32
+
+Replace
+- `ESP_PRODUCT` with your SoC's name: e.g. `esp32s2` or `esp32s3`
+- `ESP_NAME` with it's full name: `ESP32-S2` or `ESP32-S3`
+
+Install ESP-IDF and toolchain
+
+```bash
+git clone --recursive https://github.com/espressif/esp-idf.git -b v5.5 --depth=1
+cd esp-idf
+./install.sh ESP_PRODUCT
+. ./export.sh
+cd ..
+```
+
+Then, you can build with:
+```bash
+idf.py set-target ESP_PRODUCT
+idf.py all
+cd build
+esptool.py --chip ESP_NAME merge_bin -o pico_fido_esp32.bin @flash_args
+```
+
+The binary file `pico_fido_esp32.bin` will be generated. To load this onto your board:
+
+1. Put the board into loading mode by holding the `BOOT` button while plugging it in.
+2. For Windows users, install drivers with [this guide](https://github.com/espressif/esp-win-usb-drivers#documentation)
+3. Go to https://espressif.github.io/esptool-js/
+4. Click on Connect and choose the board
+5. Choose the `pico_fido_esp32.bin` file
+6. Set Flash Address=0x0000
+7. Click Program
+8. Press RST/Reset button on the board. A blinking LED will indicate that the device is ready to work.
+
+To configure your device you can use the [picoforge desktop application ](https://github.com/librekeys/picoforge).
+
 
 ## Drivers
 
