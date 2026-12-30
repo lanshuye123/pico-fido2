@@ -42,3 +42,7 @@ sdkconfig
 sdkconfig.old
 managed_components/
 dependencies.lock
+
+# Shield UI preview/generated output
+build-preview/
+build-generated/

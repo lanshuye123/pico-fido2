@@ -17,9 +17,6 @@
 
 cmake_minimum_required(VERSION 3.13)
 
-set(USB_VID 0x1D50)
-set(USB_PID 0x619B)
-
 if(ESP_PLATFORM)
     set(DEBUG_APDU 1)
     set(EXTRA_COMPONENT_DIRS
@@ -41,6 +38,73 @@ else()
     set(CMAKE_CXX_STANDARD 17)
 
     add_executable(pico_fido2)
+endif()
+
+option(SHIELD_UI "Enable the RP2350-GEEK LCD/UI integration" ON)
+option(SHIELD_FORCE_CONFIRM "Always require physical presence, ignoring up_btn=0" ON)
+option(SHIELD_FORCE_CCID_CONFIRM "Require physical presence for OpenPGP/PIV private-key operations" ON)
+option(SHIELD_ALLOW_SDK_UPDATE "Allow the upstream CMake script to update vendored mbedTLS" OFF)
+set(SHIELD_CANCEL_HOLD_MS 1200 CACHE STRING "Hold time on BOOTSEL (ms) that cancels a pending request")
+if(SHIELD_CANCEL_HOLD_MS LESS 1)
+    message(FATAL_ERROR "SHIELD_CANCEL_HOLD_MS must be at least 1 ms")
+endif()
+
+set(SHIELD_BRAND_CONFIG "${CMAKE_CURRENT_LIST_DIR}/../config/default.json" CACHE FILEPATH
+    "Brand/identity JSON file; see config/README.md")
+set(SHIELD_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/shield_generated")
+
+find_package(Python3 COMPONENTS Interpreter)
+if(NOT Python3_Interpreter_FOUND)
+    message(FATAL_ERROR "Python 3 is required to generate the brand layer and UI assets")
+endif()
+set(SHIELD_GEN_ARGS
+    --config "${SHIELD_BRAND_CONFIG}"
+    --out-dir "${SHIELD_GENERATED_DIR}"
+)
+if(NOT SHIELD_UI)
+    list(APPEND SHIELD_GEN_ARGS --cmake-only)
+endif()
+execute_process(
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/tools/gen_ui_assets.py" ${SHIELD_GEN_ARGS}
+    WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}"
+    RESULT_VARIABLE SHIELD_GEN_RESULT
+)
+if(NOT SHIELD_GEN_RESULT EQUAL 0)
+    message(FATAL_ERROR "Brand/UI asset generation failed (config: ${SHIELD_BRAND_CONFIG})")
+endif()
+include("${SHIELD_GENERATED_DIR}/brand.cmake")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${SHIELD_BRAND_INPUTS})
+
+if(NOT DEFINED USB_VID)
+    set(USB_VID 0x1D50 CACHE STRING "USB vendor ID")
+endif()
+if(NOT DEFINED USB_PID)
+    set(USB_PID 0x619B CACHE STRING "USB product ID")
+endif()
+if(NOT DEFINED USB_PRODUCT_NAME)
+    set(USB_PRODUCT_NAME "USB Security Token" CACHE STRING "USB product name (UTF-8 supported)")
+endif()
+if(NOT DEFINED USB_MANUFACTURER_NAME)
+    set(USB_MANUFACTURER_NAME "DIY" CACHE STRING "USB manufacturer name (UTF-8 supported)")
+endif()
+add_definitions(-DUSB_MANUFACTURER_NAME="${USB_MANUFACTURER_NAME}")
+message(STATUS "Brand config:\t\t ${SHIELD_BRAND_CONFIG}")
+message(STATUS "USB product name:\t ${USB_PRODUCT_NAME}")
+message(STATUS "USB manufacturer name:\t ${USB_MANUFACTURER_NAME}")
+
+if(SHIELD_UI)
+    add_definitions(-DSHIELD_UI=1 -DSHIELD_UI_USE_LOCK=1)
+    message(STATUS "Shield LCD UI:\t\t enabled")
+else()
+    add_definitions(-DSHIELD_UI=0)
+    message(STATUS "Shield LCD UI:\t\t disabled")
+endif()
+add_definitions(-DSHIELD_CANCEL_HOLD_MS=${SHIELD_CANCEL_HOLD_MS})
+if(SHIELD_FORCE_CONFIRM)
+    add_definitions(-DSHIELD_FORCE_CONFIRM=1)
+endif()
+if(SHIELD_FORCE_CCID_CONFIRM)
+    add_definitions(-DSHIELD_FORCE_CCID_CONFIRM=1)
 endif()
 
 option(ENABLE_POWER_ON_RESET "Enable/disable power cycle on reset" ON)
@@ -136,6 +200,16 @@ if(ENABLE_OTP_APP)
         ${CMAKE_CURRENT_LIST_DIR}/pico-fido/src/fido/otp.c
     )
 endif()
+if(SHIELD_UI)
+    list(APPEND SOURCES
+        ${CMAKE_CURRENT_LIST_DIR}/src/shield/shield_gfx.c
+        ${CMAKE_CURRENT_LIST_DIR}/src/shield/shield_ui.c
+        ${CMAKE_CURRENT_LIST_DIR}/src/shield/shield_hw.c
+        ${SHIELD_GENERATED_DIR}/shield_brand.c
+        ${SHIELD_GENERATED_DIR}/shield_fonts.c
+        ${SHIELD_GENERATED_DIR}/shield_emblem.c
+    )
+endif()
 
 SET_VERSION(ver_major ver_minor "${CMAKE_CURRENT_LIST_DIR}/pico-fido/src/fido/version.h" 1)
 if(ESP_PLATFORM)
@@ -147,6 +221,12 @@ set(INCLUDES ${INCLUDES}
     ${CMAKE_CURRENT_LIST_DIR}/pico-openpgp/src/openpgp
     ${CMAKE_CURRENT_LIST_DIR}/pico-openpgp/src
 )
+if(SHIELD_UI)
+    list(APPEND INCLUDES
+        ${CMAKE_CURRENT_LIST_DIR}/src/shield
+        ${SHIELD_GENERATED_DIR}
+    )
+endif()
 if(NOT ESP_PLATFORM)
     target_sources(pico_fido2 PUBLIC ${SOURCES})
     target_include_directories(pico_fido2 PUBLIC ${INCLUDES})
@@ -187,6 +267,9 @@ if(NOT ESP_PLATFORM)
         target_link_libraries(pico_fido2 PRIVATE mbedtls tinycbor pthread m)
     else()
         target_link_libraries(pico_fido2 PRIVATE pico_keys_sdk pico_stdlib pico_multicore hardware_flash hardware_sync hardware_adc pico_unique_id pico_aon_timer tinyusb_device tinyusb_board)
+        if(SHIELD_UI)
+            target_link_libraries(pico_fido2 PRIVATE hardware_spi hardware_pwm hardware_gpio)
+        endif()
         pico_add_extra_outputs(${CMAKE_PROJECT_NAME})
     endif()
 endif()

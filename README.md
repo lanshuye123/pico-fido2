@@ -1,4 +1,6 @@
-# Pico FIDO2
+# Pico FIDO2（USB-Shield 集成的上游核心）
+
+> 本目录是 RP2350-GEEK USB 安全令牌的固件工程。LCD、上电动画、请求确认和待机界面位于 `src/shield/`，完整说明见顶层的 [../README.md](../README.md)。机构名、产品名和标识来自构建时选择的品牌配置（`config/`），下面保留的是 pico-fido2 上游说明，原本用于通用 Pico/ESP32 开发板；构建本项目的推荐入口是顶层的 `build.sh`，不是这里的通用示例命令。
 
 This project transforms your Raspberry RP235x or ESP32 microcontroller into an integrated FIDO Passkey **and** OpenPGP smartcard, functioning like a standard USB Passkey for authentication and as a smartcard for cryptographic operations.
 

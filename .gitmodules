@@ -1,12 +1,12 @@
 [submodule "pico-fido"]
 	path = pico-fido
-	url = https://github.com/librekeys/pico-fido.git
-	branch = main
+	url = https://github.com/lanshuye123/pico-fido.git
+	branch = usb-shield
 [submodule "pico-openpgp"]
 	path = pico-openpgp
-	url = https://github.com/librekeys/pico-openpgp.git
-	branch = main
+	url = https://github.com/lanshuye123/pico-openpgp.git
+	branch = usb-shield
 [submodule "pico-keys-sdk"]
 	path = pico-keys-sdk
-	url = git@github.com:lanshuye123/pico-keys-sdk.git
+	url = https://github.com/lanshuye123/pico-keys-sdk.git
 	branch = main
