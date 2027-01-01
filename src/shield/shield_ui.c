@@ -7,6 +7,7 @@
 
 #include "shield_gfx.h"
 #include "shield_brand.h"
+#include "shield_colors.h"
 
 #if defined(SHIELD_UI_USE_LOCK)
 #include "hardware/sync.h"
@@ -30,21 +31,20 @@ static critical_section_t ui_lock;
 #define IDLE_OFF_MS        60000u
 #define RESULT_CONFIRM_MS  1600u
 #define RESULT_FAIL_MS     2200u
+#define USB_SETTLE_MS      10000u
 #define REQUEST_ACTION_LEN 48u
 #define REQUEST_TEXT_LEN   96u
 
-#define C_BG         SHIELD_RGB565(7, 9, 14)
-#define C_PANEL      SHIELD_RGB565(14, 20, 30)
-#define C_PANEL_HI   SHIELD_RGB565(21, 29, 42)
-#define C_LINE       SHIELD_RGB565(35, 47, 63)
-#define C_GOLD       SHIELD_RGB565(253, 207, 48)
-#define C_GOLD_DIM   SHIELD_RGB565(126, 99, 28)
-#define C_RED        SHIELD_RGB565(210, 32, 48)
-#define C_RED_DARK   SHIELD_RGB565(82, 14, 23)
-#define C_WHITE      SHIELD_RGB565(244, 241, 232)
-#define C_MUTED      SHIELD_RGB565(130, 143, 160)
-#define C_GREEN      SHIELD_RGB565(84, 224, 154)
-#define C_DIM_GREEN  SHIELD_RGB565(70, 110, 93)
+#define C_BACKGROUND SHIELD_COLOR_BACKGROUND
+#define C_PANEL      SHIELD_COLOR_PANEL
+#define C_LINE       SHIELD_COLOR_LINE
+#define C_ACCENT     SHIELD_COLOR_ACCENT
+#define C_ACCENT_DIM SHIELD_COLOR_ACCENT_DIM
+#define C_DANGER     SHIELD_COLOR_DANGER
+#define C_DANGER_DARK SHIELD_COLOR_DANGER_DARK
+#define C_TEXT       SHIELD_COLOR_TEXT
+#define C_MUTED      SHIELD_COLOR_MUTED
+#define C_SUCCESS    SHIELD_COLOR_SUCCESS
 
 typedef enum {
     UI_MODE_IDLE = 0,
@@ -82,6 +82,7 @@ typedef struct {
     uint32_t last_button_poll_ms;
     shield_ui_result_t result;
     bool force_redraw;
+    bool idle_rendered;
     bool usb_mounted;
     bool button_down;
     bool has_request;
@@ -218,9 +219,9 @@ static uint16_t proto_color(shield_ui_proto_t proto) {
         case SHIELD_UI_PROTO_U2F:
         case SHIELD_UI_PROTO_OPENPGP:
         case SHIELD_UI_PROTO_PIV:
-            return C_RED;
+            return C_DANGER;
         case SHIELD_UI_PROTO_OTP:
-            return C_GOLD;
+            return C_ACCENT;
         default:
             return C_MUTED;
     }
@@ -240,6 +241,7 @@ static void enter_idle_locked(uint32_t now) {
     ui.idle_since = now;
     ui.next_page_ms = now + IDLE_PAGE_MS;
     ui.force_redraw = true;
+    ui.idle_rendered = false;
     /* Avoid treating a button that is still held at the end of a result as a
        fresh wake/confirmation edge. */
     ui.button_down = true;
@@ -314,8 +316,8 @@ static uint32_t frame_interval(const ui_state_t *state) {
 static void draw_header(shield_gfx_t *gfx, const char *title, const char *right,
                         uint16_t right_color) {
     shield_gfx_fill_rect(gfx, 0, 0, SHIELD_LCD_WIDTH, 24, C_PANEL);
-    shield_gfx_blit_mask(gfx, &shield_emblem_24, 4, 0, C_GOLD);
-    shield_gfx_text(gfx, 34, 3, title, C_GOLD, 150);
+    shield_gfx_blit_emblem(gfx, &shield_emblem_24, 4, 0, C_ACCENT);
+    shield_gfx_text(gfx, 34, 3, title, C_ACCENT, 150);
     if (right != NULL) {
         int width = shield_gfx_text_width(right);
         shield_gfx_text(gfx, SHIELD_LCD_WIDTH - 8 - width, 3, right, right_color, width);
@@ -353,7 +355,7 @@ static void draw_status_dot(shield_gfx_t *gfx, int x, int y, uint16_t color) {
 }
 
 static void draw_background(shield_gfx_t *gfx) {
-    shield_gfx_fill_rect(gfx, 0, 0, SHIELD_LCD_WIDTH, SHIELD_LCD_HEIGHT, C_BG);
+    shield_gfx_fill_rect(gfx, 0, 0, SHIELD_LCD_WIDTH, SHIELD_LCD_HEIGHT, C_BACKGROUND);
 }
 
 static uint32_t hash32(uint32_t value) {
@@ -373,7 +375,7 @@ static void draw_boot_stars(shield_gfx_t *gfx, uint32_t now) {
         if (phase < 3u) {
             continue;
         }
-        uint16_t color = (i % 5u) == 0 ? C_WHITE : C_GOLD_DIM;
+        uint16_t color = (i % 5u) == 0 ? C_TEXT : C_ACCENT_DIM;
         shield_gfx_blend_pixel(gfx, x, y, color, (uint8_t)(40u + (phase >= 10u ? 110u : 30u)));
         if ((i % 9u) == 0u) {
             shield_gfx_blend_pixel(gfx, x + 1, y, color, 45);
@@ -388,8 +390,8 @@ static void draw_orbit(shield_gfx_t *gfx, int cx, int cy, int radius, uint32_t n
     if (radius <= 8) {
         return;
     }
-    shield_gfx_circle(gfx, cx, cy, radius, mix_color(C_BG, color, 85, 255));
-    shield_gfx_circle(gfx, cx, cy, radius > 3 ? radius - 3 : radius, mix_color(C_BG, C_RED, 80, 255));
+    shield_gfx_circle(gfx, cx, cy, radius, mix_color(C_BACKGROUND, color, 85, 255));
+    shield_gfx_circle(gfx, cx, cy, radius > 3 ? radius - 3 : radius, mix_color(C_BACKGROUND, C_DANGER, 80, 255));
 
     uint32_t phase = (uint32_t)(((uint64_t)now * 341u) / 1000u);
     for (uint32_t comet = 0; comet < 3; ++comet) {
@@ -420,7 +422,7 @@ static void draw_confirm_top(shield_gfx_t *gfx, const ui_request_t *request) {
     int label_width = shield_gfx_text_width(label);
     uint16_t accent = proto_color(request->proto);
     shield_gfx_fill_rect(gfx, 5, 2, label_width + 10, 19, mix_color(C_PANEL, accent, 42, 255));
-    shield_gfx_text(gfx, 10, 3, label, C_GOLD, label_width);
+    shield_gfx_text(gfx, 10, 3, label, C_ACCENT, label_width);
     int divider = 5 + label_width + 15;
     shield_gfx_vline(gfx, divider, 4, 15, C_LINE);
 
@@ -429,20 +431,20 @@ static void draw_confirm_top(shield_gfx_t *gfx, const ui_request_t *request) {
     int cancel_x = SHIELD_LCD_WIDTH - 8 - cancel_width;
     int action_max = cancel_x - 5 - action_x;
     if (action_max > 16) {
-        shield_gfx_text(gfx, action_x, 3, request->action, C_WHITE, action_max);
+        shield_gfx_text(gfx, action_x, 3, request->action, C_TEXT, action_max);
     }
     if (SHIELD_CANCEL_HOLD_MS > 0) {
-        shield_gfx_text(gfx, cancel_x, 3, "长按取消", C_GOLD_DIM, cancel_width);
+        shield_gfx_text(gfx, cancel_x, 3, "长按取消", C_ACCENT_DIM, cancel_width);
     }
 }
 
 static void draw_request_text(shield_gfx_t *gfx, const ui_request_t *request) {
     shield_gfx_text(gfx, 10, 24, "请求方", C_MUTED, 80);
     const char *requester = request->requester[0] != '\0' ? request->requester : "-";
-    shield_gfx_text_wrapped(gfx, 10, 40, requester, C_WHITE, 220, 16, 2);
+    shield_gfx_text_wrapped(gfx, 10, 40, requester, C_TEXT, 220, 16, 2);
     shield_gfx_text(gfx, 10, 73, "凭据", C_MUTED, 80);
     const char *credential = request->credential[0] != '\0' ? request->credential : "-";
-    shield_gfx_text_wrapped(gfx, 10, 90, credential, C_GOLD, 220, 16, 1);
+    shield_gfx_text_wrapped(gfx, 10, 90, credential, C_ACCENT, 220, 16, 1);
 }
 
 static void draw_confirm(shield_gfx_t *gfx, const ui_state_t *state, uint32_t now) {
@@ -451,20 +453,20 @@ static void draw_confirm(shield_gfx_t *gfx, const ui_state_t *state, uint32_t no
     uint32_t elapsed = now - state->confirm_started;
     uint32_t remaining = state->confirm_timeout > elapsed ? state->confirm_timeout - elapsed : 0;
     uint32_t bar = state->confirm_timeout == 0 ? 0 : (uint32_t)((uint64_t)SHIELD_LCD_WIDTH * remaining / state->confirm_timeout);
-    shield_gfx_fill_rect(gfx, 0, 21, SHIELD_LCD_WIDTH, 3, C_RED_DARK);
-    shield_gfx_fill_rect(gfx, 0, 21, (int)bar, 3, C_GOLD);
+    shield_gfx_fill_rect(gfx, 0, 21, SHIELD_LCD_WIDTH, 3, C_DANGER_DARK);
+    shield_gfx_fill_rect(gfx, 0, 21, (int)bar, 3, C_ACCENT);
     shield_gfx_hline(gfx, 0, 24, SHIELD_LCD_WIDTH, C_LINE);
 
     draw_request_text(gfx, &state->current);
 
     uint32_t pulse = (now / 320u) & 1u;
-    draw_center_fit(gfx, 110, "请按下按钮以确认", pulse ? C_WHITE : C_GOLD, 224);
-    shield_gfx_hline(gfx, 12, 130, SHIELD_LCD_WIDTH - 24, C_RED_DARK);
-    shield_gfx_hline(gfx, 12, 131, SHIELD_LCD_WIDTH - 24, mix_color(C_BG, C_RED, 90, 255));
+    draw_center_fit(gfx, 110, "请按下按钮以确认", pulse ? C_TEXT : C_ACCENT, 224);
+    shield_gfx_hline(gfx, 12, 130, SHIELD_LCD_WIDTH - 24, C_DANGER_DARK);
+    shield_gfx_hline(gfx, 12, 131, SHIELD_LCD_WIDTH - 24, mix_color(C_BACKGROUND, C_DANGER, 90, 255));
 
     /* A restrained frame makes the attention state obvious even at a glance. */
     shield_gfx_rect(gfx, 0, 0, SHIELD_LCD_WIDTH, SHIELD_LCD_HEIGHT,
-                    pulse ? C_GOLD_DIM : C_RED_DARK);
+                    pulse ? C_ACCENT_DIM : C_DANGER_DARK);
 }
 
 static void draw_check(shield_gfx_t *gfx, int cx, int cy, uint16_t color) {
@@ -494,29 +496,29 @@ static void draw_result(shield_gfx_t *gfx, const ui_state_t *state) {
     const char *title;
     const char *hint;
     if (state->result == SHIELD_UI_RESULT_CONFIRMED) {
-        accent = C_GREEN;
+        accent = C_SUCCESS;
         title = "已确认";
         hint = "凭据已授权本次请求";
     }
     else if (state->result == SHIELD_UI_RESULT_CANCELED) {
-        accent = C_RED;
+        accent = C_DANGER;
         title = "已取消";
         hint = "未授权任何凭据";
     }
     else {
-        accent = C_RED;
+        accent = C_DANGER;
         title = "已超时";
         hint = "等待确认超时";
     }
 
-    shield_gfx_fill_rect(gfx, 0, 0, SHIELD_LCD_WIDTH, SHIELD_LCD_HEIGHT, C_BG);
+    shield_gfx_fill_rect(gfx, 0, 0, SHIELD_LCD_WIDTH, SHIELD_LCD_HEIGHT, C_BACKGROUND);
     shield_gfx_fill_rect(gfx, 0, 0, SHIELD_LCD_WIDTH, 4, accent);
 
     char summary[80];
     snprintf(summary, sizeof(summary), "%s · %s", proto_label(state->last.proto), state->last.action);
     draw_center_fit(gfx, 10, summary, C_MUTED, 224);
 
-    shield_gfx_fill_circle(gfx, 120, 47, 18, mix_color(C_BG, accent, 26, 255));
+    shield_gfx_fill_circle(gfx, 120, 47, 18, mix_color(C_BACKGROUND, accent, 26, 255));
     shield_gfx_circle(gfx, 120, 47, 20, accent);
     shield_gfx_circle(gfx, 120, 47, 19, accent);
     if (state->result == SHIELD_UI_RESULT_CONFIRMED) {
@@ -530,7 +532,7 @@ static void draw_result(shield_gfx_t *gfx, const ui_state_t *state) {
     }
 
     draw_center_fit(gfx, 70, title, accent, 224);
-    draw_center_fit(gfx, 89, state->last.requester, C_WHITE, 224);
+    draw_center_fit(gfx, 89, state->last.requester, C_TEXT, 224);
     draw_center_fit(gfx, 108, hint, C_MUTED, 224);
     shield_gfx_hline(gfx, 20, 131, SHIELD_LCD_WIDTH - 40, C_LINE);
 }
@@ -538,29 +540,29 @@ static void draw_result(shield_gfx_t *gfx, const ui_state_t *state) {
 static void draw_home(shield_gfx_t *gfx, const ui_state_t *state, uint32_t now) {
     draw_background(gfx);
     draw_header(gfx, shield_brand_product, state->usb_mounted ? "USB 在线" : "等待主机",
-                state->usb_mounted ? C_GREEN : C_MUTED);
+                state->usb_mounted ? C_SUCCESS : C_MUTED);
 
     int cx = 120;
     int cy = 58;
     uint32_t phase = (now / 8u) & 0x3FFu;
     /* Faint halo and a couple of slowly orbiting points; the emblem stays the
        focal point. */
-    shield_gfx_circle(gfx, cx, cy, 33, mix_color(C_BG, C_GOLD_DIM, 110, 255));
-    shield_gfx_circle(gfx, cx, cy, 34, mix_color(C_BG, C_RED, 75, 255));
+    shield_gfx_circle(gfx, cx, cy, 33, mix_color(C_BACKGROUND, C_ACCENT_DIM, 110, 255));
+    shield_gfx_circle(gfx, cx, cy, 34, mix_color(C_BACKGROUND, C_DANGER, 75, 255));
     for (unsigned int i = 0; i < 2; ++i) {
         int x;
         int y;
         shield_gfx_polar(cx, cy, 34, (uint16_t)(phase + (i == 0 ? 0 : 512)), &x, &y);
-        shield_gfx_fill_circle(gfx, x, y, 1, i == 0 ? C_GOLD : C_RED);
+        shield_gfx_fill_circle(gfx, x, y, 1, i == 0 ? C_ACCENT : C_DANGER);
     }
-    shield_gfx_blit_mask(gfx, &shield_emblem_64, 88, 26, C_GOLD);
+    shield_gfx_blit_emblem(gfx, &shield_emblem_64, 88, 26, C_ACCENT);
 
     int scan_y = 28 + (int)((now / 35u) % 60u);
-    shield_gfx_blend_pixel(gfx, 88 + (int)((now / 17u) % 64u), scan_y, C_WHITE, 70);
+    shield_gfx_blend_pixel(gfx, 88 + (int)((now / 17u) % 64u), scan_y, C_TEXT, 70);
 
-    draw_center_fit(gfx, 91, shield_brand_organization, C_GOLD, 224);
+    draw_center_fit(gfx, 91, shield_brand_organization, C_ACCENT, 224);
     shield_gfx_hline(gfx, 0, 109, SHIELD_LCD_WIDTH, C_LINE);
-    draw_status_dot(gfx, 12, 119, state->usb_mounted ? C_GREEN : C_GOLD_DIM);
+    draw_status_dot(gfx, 12, 119, state->usb_mounted ? C_SUCCESS : C_ACCENT_DIM);
     shield_gfx_text(gfx, 22, 111, state->usb_mounted ? "等待安全请求" : "等待主机连接", C_MUTED, 130);
     draw_uptime(gfx, now, state->boot_ms, 111);
 }
@@ -569,21 +571,21 @@ static void draw_status_row(shield_gfx_t *gfx, int y, const char *label, uint32_
                             uint16_t value_color) {
     char text[16];
     snprintf(text, sizeof(text), "%lu", (unsigned long)value);
-    shield_gfx_text(gfx, 14, y, label, C_WHITE, 150);
+    shield_gfx_text(gfx, 14, y, label, C_TEXT, 150);
     draw_value_right(gfx, y, text, value_color);
-    shield_gfx_hline(gfx, 14, y + 17, SHIELD_LCD_WIDTH - 28, mix_color(C_BG, C_LINE, 150, 255));
+    shield_gfx_hline(gfx, 14, y + 17, SHIELD_LCD_WIDTH - 28, mix_color(C_BACKGROUND, C_LINE, 150, 255));
 }
 
 static void draw_status_page(shield_gfx_t *gfx, const ui_state_t *state) {
     draw_background(gfx);
     draw_header(gfx, "运行状态", state->usb_mounted ? "USB 在线" : "等待主机",
-                state->usb_mounted ? C_GREEN : C_MUTED);
-    draw_status_row(gfx, 26, "FIDO 请求", state->fido_requests, C_GOLD);
-    draw_status_row(gfx, 43, "CCID 请求", state->ccid_requests, C_GOLD);
-    draw_status_row(gfx, 60, "OTP 请求", state->otp_requests, C_GOLD);
-    draw_status_row(gfx, 77, "已确认", state->confirmed, C_GREEN);
+                state->usb_mounted ? C_SUCCESS : C_MUTED);
+    draw_status_row(gfx, 26, "FIDO 请求", state->fido_requests, C_ACCENT);
+    draw_status_row(gfx, 43, "CCID 请求", state->ccid_requests, C_ACCENT);
+    draw_status_row(gfx, 60, "OTP 请求", state->otp_requests, C_ACCENT);
+    draw_status_row(gfx, 77, "已确认", state->confirmed, C_SUCCESS);
     draw_status_row(gfx, 94, "已取消", state->canceled, C_MUTED);
-    draw_status_row(gfx, 111, "已超时", state->timeouts, C_RED);
+    draw_status_row(gfx, 111, "已超时", state->timeouts, C_DANGER);
 }
 
 static void draw_guide_page(shield_gfx_t *gfx, uint32_t now) {
@@ -604,26 +606,26 @@ static void draw_guide_page(shield_gfx_t *gfx, uint32_t now) {
 
     for (int i = 0; i < 5; ++i) {
         int y = 26 + i * 16;
-        shield_gfx_fill_circle(gfx, 13, y + 9, 2, i == 1 ? C_RED : C_GOLD);
-        shield_gfx_text(gfx, 24, y, lines[i], C_WHITE, 204);
+        shield_gfx_fill_circle(gfx, 13, y + 9, 2, i == 1 ? C_DANGER : C_ACCENT);
+        shield_gfx_text(gfx, 24, y, lines[i], C_TEXT, 204);
     }
     shield_gfx_hline(gfx, 0, 110, SHIELD_LCD_WIDTH, C_LINE);
     uint32_t glow = (now / 500u) & 1u;
-    draw_center_fit(gfx, 113, "FIDO2 · CCID 二次确认", glow ? C_GOLD : C_GOLD_DIM, 224);
+    draw_center_fit(gfx, 113, "FIDO2 · CCID 二次确认", glow ? C_ACCENT : C_ACCENT_DIM, 224);
 }
 
 static void draw_radar_page(shield_gfx_t *gfx, const ui_state_t *state, uint32_t now) {
     draw_background(gfx);
     draw_header(gfx, shield_brand_link_page_title, state->usb_mounted ? "静默" : "待机",
-                state->usb_mounted ? C_GREEN : C_MUTED);
+                state->usb_mounted ? C_SUCCESS : C_MUTED);
 
     int cx = 62;
     int cy = 79;
-    shield_gfx_circle(gfx, cx, cy, 34, mix_color(C_BG, C_GOLD_DIM, 140, 255));
-    shield_gfx_circle(gfx, cx, cy, 22, mix_color(C_BG, C_GOLD_DIM, 90, 255));
-    shield_gfx_circle(gfx, cx, cy, 11, mix_color(C_BG, C_LINE, 190, 255));
-    shield_gfx_hline(gfx, cx - 34, cy, 68, mix_color(C_BG, C_LINE, 180, 255));
-    shield_gfx_vline(gfx, cx, cy - 34, 68, mix_color(C_BG, C_LINE, 160, 255));
+    shield_gfx_circle(gfx, cx, cy, 34, mix_color(C_BACKGROUND, C_ACCENT_DIM, 140, 255));
+    shield_gfx_circle(gfx, cx, cy, 22, mix_color(C_BACKGROUND, C_ACCENT_DIM, 90, 255));
+    shield_gfx_circle(gfx, cx, cy, 11, mix_color(C_BACKGROUND, C_LINE, 190, 255));
+    shield_gfx_hline(gfx, cx - 34, cy, 68, mix_color(C_BACKGROUND, C_LINE, 180, 255));
+    shield_gfx_vline(gfx, cx, cy - 34, 68, mix_color(C_BACKGROUND, C_LINE, 160, 255));
 
     uint32_t sweep = (uint32_t)(((uint64_t)now * 341u) / 1000u);
     for (unsigned int tail = 0; tail < 4; ++tail) {
@@ -633,30 +635,30 @@ static void draw_radar_page(shield_gfx_t *gfx, const ui_state_t *state, uint32_t
         int y1;
         shield_gfx_polar(cx, cy, 30, (uint16_t)(sweep - tail * 34u), &x0, &y0);
         shield_gfx_polar(cx, cy, 16, (uint16_t)(sweep - tail * 34u - 4u), &x1, &y1);
-        uint16_t color = tail == 0 ? C_GOLD : mix_color(C_BG, C_GOLD_DIM, 170 - tail * 33u, 255);
+        uint16_t color = tail == 0 ? C_ACCENT : mix_color(C_BACKGROUND, C_ACCENT_DIM, 170 - tail * 33u, 255);
         shield_gfx_line(gfx, cx, cy, x0, y0, color);
         shield_gfx_line(gfx, cx, cy, x1, y1, color);
     }
     int bx;
     int by;
     shield_gfx_polar(cx, cy, 34, (uint16_t)sweep, &bx, &by);
-    shield_gfx_fill_circle(gfx, bx, by, 2, C_WHITE);
+    shield_gfx_fill_circle(gfx, bx, by, 2, C_TEXT);
 
     uint32_t blink = (now / 450u) & 1u;
     int tx;
     int ty;
     shield_gfx_polar(cx, cy, 25, 196, &tx, &ty);
-    shield_gfx_fill_circle(gfx, tx, ty, 2, blink ? C_RED : C_RED_DARK);
+    shield_gfx_fill_circle(gfx, tx, ty, 2, blink ? C_DANGER : C_DANGER_DARK);
     shield_gfx_polar(cx, cy, 15, 302, &tx, &ty);
-    shield_gfx_fill_circle(gfx, tx, ty, 2, blink ? C_GOLD : C_GOLD_DIM);
+    shield_gfx_fill_circle(gfx, tx, ty, 2, blink ? C_ACCENT : C_ACCENT_DIM);
 
     shield_gfx_vline(gfx, 104, 32, 94, C_LINE);
     shield_gfx_text(gfx, 114, 30, "信道", C_MUTED, 100);
-    shield_gfx_text(gfx, 114, 46, "CH-07", C_GOLD, 110);
+    shield_gfx_text(gfx, 114, 46, "CH-07", C_ACCENT, 110);
     shield_gfx_text(gfx, 114, 62, "未决", C_MUTED, 100);
-    shield_gfx_text(gfx, 114, 78, "0", C_WHITE, 100);
+    shield_gfx_text(gfx, 114, 78, "0", C_TEXT, 100);
     shield_gfx_text(gfx, 114, 94, "状态", C_MUTED, 100);
-    shield_gfx_text(gfx, 114, 110, "静默值守", C_GREEN, 114);
+    shield_gfx_text(gfx, 114, 110, "静默值守", C_SUCCESS, 114);
 }
 
 static void draw_boot(shield_gfx_t *gfx, const ui_state_t *state, uint32_t now) {
@@ -685,16 +687,16 @@ static void draw_boot(shield_gfx_t *gfx, const ui_state_t *state, uint32_t now) 
     int cy = emblem_y + (int)size / 2;
 
     if (t > 250u) {
-        draw_orbit(gfx, cx, cy, radius, now, C_GOLD, false);
+        draw_orbit(gfx, cx, cy, radius, now, C_ACCENT, false);
     }
-    const shield_mask_t *mask = &shield_emblem_96;
+    const shield_emblem_t *emblem = &shield_emblem_96;
     if (size == 80) {
-        mask = &shield_emblem_80;
+        emblem = &shield_emblem_80;
     }
     else if (size == 64) {
-        mask = &shield_emblem_64;
+        emblem = &shield_emblem_64;
     }
-    shield_gfx_blit_mask(gfx, mask, emblem_x, emblem_y, C_GOLD);
+    shield_gfx_blit_emblem(gfx, emblem, emblem_x, emblem_y, C_ACCENT);
 
     if (t >= 2100u) {
         int title_w = shield_gfx_text_width(shield_brand_organization);
@@ -704,23 +706,23 @@ static void draw_boot(shield_gfx_t *gfx, const ui_state_t *state, uint32_t now) 
         int title_x = (SHIELD_LCD_WIDTH - title_w) / 2;
         uint32_t reveal = clamp_u32((t - 2100u) * (uint32_t)title_w / 900u, (uint32_t)title_w);
         shield_gfx_set_clip(gfx, 0, 0, title_x + (int)reveal, SHIELD_LCD_HEIGHT);
-        shield_gfx_text(gfx, title_x, 88, shield_brand_organization, C_WHITE, title_w);
+        shield_gfx_text(gfx, title_x, 88, shield_brand_organization, C_TEXT, title_w);
         shield_gfx_reset_clip(gfx);
         if (reveal < (uint32_t)title_w && ((t / 180u) & 1u) != 0u) {
-            shield_gfx_fill_rect(gfx, title_x + (int)reveal, 91, 2, 14, C_GOLD);
+            shield_gfx_fill_rect(gfx, title_x + (int)reveal, 91, 2, 14, C_ACCENT);
         }
     }
     if (t >= 3000u) {
         uint32_t amount = clamp_u32((t - 3000u) * 255u / 350u, 255u);
-        uint16_t color = (uint16_t)mix_color(C_BG, C_MUTED, amount, 255u);
+        uint16_t color = (uint16_t)mix_color(C_BACKGROUND, C_MUTED, amount, 255u);
         draw_center_fit(gfx, 108, shield_brand_tagline, color, 224);
     }
     if (t >= 3200u) {
         uint32_t width = (uint32_t)((uint64_t)(SHIELD_LCD_WIDTH - 40) * clamp_u32(t, BOOT_DURATION_MS) / BOOT_DURATION_MS);
-        shield_gfx_fill_rect(gfx, 20, 129, SHIELD_LCD_WIDTH - 40, 3, C_RED_DARK);
-        shield_gfx_fill_rect(gfx, 20, 129, (int)width, 3, C_GOLD);
+        shield_gfx_fill_rect(gfx, 20, 129, SHIELD_LCD_WIDTH - 40, 3, C_DANGER_DARK);
+        shield_gfx_fill_rect(gfx, 20, 129, (int)width, 3, C_ACCENT);
         if (t > 4500u) {
-            shield_gfx_fill_rect(gfx, 20 + (int)width - 8, 129, 8, 3, C_WHITE);
+            shield_gfx_fill_rect(gfx, 20 + (int)width - 8, 129, 8, 3, C_TEXT);
         }
     }
 }
@@ -968,10 +970,18 @@ void shield_ui_task(void) {
     }
     force = ui.force_redraw;
     render_due = force || (desired_backlight > 0 && now - ui.last_render_ms >= frame_interval(&ui));
-    bool will_render = desired_backlight > 0 && render_due;
+    /* Give the host a quiet enumeration window after the boot animation.
+       Drawing the idle page on this device is slow enough (especially with
+       a colour emblem) to starve tud_task() and lose the enumeration. */
+    bool usb_settle = ui.mode == UI_MODE_IDLE && !ui.usb_mounted && ui.idle_rendered &&
+                      now - ui.idle_since < USB_SETTLE_MS;
+    bool will_render = desired_backlight > 0 && render_due && !usb_settle;
     if (will_render) {
         ui.force_redraw = false;
         ui.last_render_ms = now;
+        if (ui.mode == UI_MODE_IDLE) {
+            ui.idle_rendered = true;
+        }
     }
     snapshot_locked();
     UI_UNLOCK();

@@ -205,12 +205,54 @@ void shield_gfx_polar(int cx, int cy, int radius, uint16_t turn, int *x, int *y)
     *y = cy + radius * sx / 1146;
 }
 
-void shield_gfx_blit_mask(shield_gfx_t *gfx, const shield_mask_t *mask, int x, int y, uint16_t color) {
-    for (int my = 0; my < mask->height; ++my) {
-        const uint8_t *row = mask->data + (size_t)my * mask->stride;
-        for (int mx = 0; mx < mask->width; ++mx) {
-            if (row[mx >> 3] & (1U << (7 - (mx & 7)))) {
+void shield_gfx_blit_emblem(shield_gfx_t *gfx, const shield_emblem_t *emblem, int x, int y,
+                            uint16_t tint) {
+    if (emblem == NULL) {
+        return;
+    }
+    int alpha_stride = (emblem->width + 1) / 2;
+    for (int my = 0; my < emblem->height; ++my) {
+        const uint8_t *row = emblem->data + (size_t)my * emblem->stride;
+        const uint8_t *alpha_row =
+            emblem->alpha == NULL ? NULL : emblem->alpha + (size_t)my * alpha_stride;
+        for (int mx = 0; mx < emblem->width; ++mx) {
+            uint16_t color = tint;
+            if (emblem->palette == NULL) {
+                if ((row[mx >> 3] & (1U << (7 - (mx & 7)))) == 0) {
+                    continue;
+                }
                 shield_gfx_pixel(gfx, x + mx, y + my, color);
+                continue;
+            }
+            uint8_t index;
+            if (emblem->bits_per_pixel == 8) {
+                index = row[mx];
+            }
+            else if (emblem->bits_per_pixel == 4) {
+                uint8_t pair = row[mx >> 1];
+                index = (uint8_t)((mx & 1) ? (pair & 0x0F) : (pair >> 4));
+            }
+            else {
+                continue;
+            }
+            if (index >= emblem->palette_size) {
+                continue;
+            }
+            uint8_t alpha = 255;
+            if (alpha_row != NULL) {
+                uint8_t pair = alpha_row[mx >> 1];
+                uint8_t nibble = (uint8_t)((mx & 1) ? (pair & 0x0F) : (pair >> 4));
+                alpha = (uint8_t)(nibble * 17U);
+                if (alpha == 0) {
+                    continue;
+                }
+            }
+            color = emblem->palette[index];
+            if (alpha == 255) {
+                shield_gfx_pixel(gfx, x + mx, y + my, color);
+            }
+            else {
+                shield_gfx_blend_pixel(gfx, x + mx, y + my, color, alpha);
             }
         }
     }

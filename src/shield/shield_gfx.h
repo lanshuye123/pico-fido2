@@ -39,7 +39,8 @@ void shield_gfx_line(shield_gfx_t *gfx, int x0, int y0, int x1, int y1, uint16_t
 void shield_gfx_circle(shield_gfx_t *gfx, int cx, int cy, int radius, uint16_t color);
 void shield_gfx_fill_circle(shield_gfx_t *gfx, int cx, int cy, int radius, uint16_t color);
 void shield_gfx_polar(int cx, int cy, int radius, uint16_t turn, int *x, int *y);
-void shield_gfx_blit_mask(shield_gfx_t *gfx, const shield_mask_t *mask, int x, int y, uint16_t color);
+void shield_gfx_blit_emblem(shield_gfx_t *gfx, const shield_emblem_t *emblem, int x, int y,
+                            uint16_t tint);
 
 const shield_glyph_t *shield_font_find(uint32_t codepoint);
 int shield_gfx_text_width(const char *text);

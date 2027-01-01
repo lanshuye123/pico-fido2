@@ -10,6 +10,8 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+from gen_ui_assets import resolve_colors
+
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKSPACE = ROOT.parent
@@ -63,6 +65,7 @@ def make_sheet(
     out: Path,
     frames: Path,
     font_path: str,
+    colors: dict[str, tuple[int, int, int]],
     name: str,
     title: str,
     entries: list[tuple[str, str]],
@@ -80,12 +83,12 @@ def make_sheet(
     width = margin * 2 + columns * tile_w + (columns - 1) * image_gap
     height = margin + title_h + rows * tile_h + (rows - 1) * image_gap + footer_h
 
-    sheet = Image.new("RGB", (width, height), (8, 10, 15))
+    sheet = Image.new("RGB", (width, height), colors["background"])
     draw = ImageDraw.Draw(sheet)
     title_font = ImageFont.truetype(font_path, 30)
     label_font = ImageFont.truetype(font_path, 19)
     footer_font = ImageFont.truetype(font_path, 16)
-    draw.text((margin, margin - 2), title, font=title_font, fill=(253, 207, 48))
+    draw.text((margin, margin - 2), title, font=title_font, fill=colors["accent"])
 
     for index, (stem, label) in enumerate(entries):
         column = index % columns
@@ -94,13 +97,13 @@ def make_sheet(
         y = margin + title_h + row * (tile_h + image_gap)
         image = scale(load_ppm(frames, stem))
         sheet.paste(image, (x, y))
-        draw.text((x + 3, y + HEIGHT * 2 + 5), label, font=label_font, fill=(244, 241, 232))
+        draw.text((x + 3, y + HEIGHT * 2 + 5), label, font=label_font, fill=colors["text"])
 
     draw.text(
         (margin, height - footer_h + 4),
         footer,
         font=footer_font,
-        fill=(130, 143, 160),
+        fill=colors["muted"],
     )
     sheet.save(out / name)
 
@@ -109,6 +112,7 @@ def main() -> None:
     args = parse_args()
     config_path = Path(args.config)
     brand = load_brand(config_path)
+    colors = resolve_colors(brand.get("colors"), str(config_path))
     product = brand.get("product", "USB 安全令牌")
     link_title = brand.get("link_page_title", "安全链路")
     font = args.font
@@ -152,6 +156,7 @@ def main() -> None:
         out,
         frames,
         args.font,
+        colors,
         "idle-pages.png",
         "待机轮播",
         [
@@ -167,6 +172,7 @@ def main() -> None:
         out,
         frames,
         args.font,
+        colors,
         "confirmation-pages.png",
         "二次确认与结果反馈",
         [
@@ -183,6 +189,7 @@ def main() -> None:
         out,
         frames,
         args.font,
+        colors,
         "overview.png",
         f"RP2350-GEEK · {product}",
         [
